@@ -102,6 +102,163 @@ static void destroy_inode(struct inode *inode)
 	call_rcu(&inode->i_rcu, i_callback);
 }
 
+#ifdef CONFIG_EROFS_FS_ZIP
+static void *erofs_read_metadata(struct super_block *sb,
+				 struct page **pagep,
+				 erofs_off_t *offset,
+				 int *length)
+{
+	struct page *page = *pagep;
+	void *buffer;
+	void *ptr;
+	int remaining, copied = 0;
+
+	u64 fs_size = (u64)EROFS_SB(sb)->blocks * EROFS_BLKSIZ;
+	*offset = ALIGN(*offset, 4);
+
+	if (*offset > fs_size ||
+	    fs_size - *offset < sizeof(__le16))
+		return ERR_PTR(-EFSCORRUPTED);
+
+	if (!page || page->index != erofs_blknr(*offset)) {
+		if (page) {
+			unlock_page(page);
+			put_page(page);
+		}
+
+		page = erofs_get_meta_page(sb, erofs_blknr(*offset));
+		if (IS_ERR(page)) {
+			*pagep = NULL;
+			return ERR_CAST(page);
+		}
+		*pagep = page;
+	}
+
+	ptr = kmap(page);
+	*length = le16_to_cpu(*(__le16 *)
+			((u8 *)ptr + erofs_blkoff(*offset)));
+
+	if (!*length)
+		*length = 65536;
+
+	*offset += sizeof(__le16);
+
+	if ((u64)*length > fs_size - *offset) {
+		kunmap(page);
+		return ERR_PTR(-EFSCORRUPTED);
+	}
+
+	buffer = kmalloc(*length, GFP_KERNEL);
+	if (!buffer) {
+		kunmap(page);
+		return ERR_PTR(-ENOMEM);
+	}
+
+	remaining = *length;
+
+	while (remaining) {
+		unsigned int blkoff = erofs_blkoff(*offset);
+		unsigned int chunk = min_t(unsigned int, remaining,
+					    EROFS_BLKSIZ - blkoff);
+
+		if (page->index != erofs_blknr(*offset)) {
+			kunmap(page);
+			unlock_page(page);
+			put_page(page);
+
+			page = erofs_get_meta_page(sb,
+						   erofs_blknr(*offset));
+			if (IS_ERR(page)) {
+				*pagep = NULL;
+				kfree(buffer);
+				return ERR_CAST(page);
+			}
+
+			*pagep = page;
+			ptr = kmap(page);
+		}
+
+		memcpy((u8 *)buffer + copied,
+		       (u8 *)ptr + blkoff, chunk);
+
+		*offset += chunk;
+		copied += chunk;
+		remaining -= chunk;
+	}
+
+	kunmap(page);
+	return buffer;
+}
+
+static int erofs_load_compr_cfgs(struct super_block *sb,
+				 struct erofs_super_block *dsb)
+{
+	struct erofs_sb_info *sbi = EROFS_SB(sb);
+	struct page *page = NULL;
+	erofs_off_t offset;
+	void *data;
+	int alg, size, ret = 0;
+
+	sbi->available_compr_algs =
+		le16_to_cpu(dsb->u1.available_compr_algs);
+
+	if (sbi->available_compr_algs & ~Z_EROFS_ALL_COMPR_ALGS) {
+		erofs_err(sb, "unsupported compression algorithms %x",
+			  sbi->available_compr_algs &
+			  ~Z_EROFS_ALL_COMPR_ALGS);
+		return -EINVAL;
+	}
+
+	offset = EROFS_SUPER_OFFSET + sbi->sb_size;
+
+	for (alg = 0; alg < Z_EROFS_COMPRESSION_MAX; ++alg) {
+		if (!(sbi->available_compr_algs & (1 << alg)))
+			continue;
+
+		data = erofs_read_metadata(sb, &page, &offset, &size);
+		if (IS_ERR(data)) {
+			ret = PTR_ERR(data);
+			break;
+		}
+
+		switch (alg) {
+		case Z_EROFS_COMPRESSION_LZ4:
+			ret = z_erofs_load_lz4_config(sb, dsb,
+						      data, size);
+			break;
+		default:
+			ret = -EINVAL;
+			break;
+		}
+
+		kfree(data);
+
+		if (ret)
+			break;
+	}
+
+	if (page) {
+		unlock_page(page);
+		put_page(page);
+	}
+
+	return ret;
+}
+#endif
+
+#ifndef CONFIG_EROFS_FS_ZIP
+static int erofs_load_compr_cfgs(struct super_block *sb,
+				 struct erofs_super_block *dsb)
+{
+	if (dsb->u1.available_compr_algs) {
+		erofs_err(sb, "compression algorithms aren't enabled");
+		return -EINVAL;
+	}
+
+	return 0;
+}
+#endif
+
 static int erofs_read_superblock(struct super_block *sb)
 {
 	struct erofs_sb_info *sbi;
@@ -119,7 +276,7 @@ static int erofs_read_superblock(struct super_block *sb)
 
 	sbi = EROFS_SB(sb);
 
-	data = kmap_atomic(page);
+	data = kmap(page);
 	dsb = (struct erofs_super_block *)(data + EROFS_SUPER_OFFSET);
 
 	ret = -EINVAL;
@@ -133,6 +290,14 @@ static int erofs_read_superblock(struct super_block *sb)
 	if (blkszbits != LOG_BLOCK_SIZE) {
 		erofs_err(sb, "blksize %u isn't supported on this platform",
 			  1 << blkszbits);
+		goto out;
+	}
+
+	sbi->sb_size = 128 +
+			dsb->sb_extslots * EROFS_SB_EXTSLOT_SIZE;
+
+	if (sbi->sb_size > EROFS_BLKSIZ - EROFS_SUPER_OFFSET) {
+		erofs_err(sb, "invalid superblock size %u", sbi->sb_size);
 		goto out;
 	}
 
@@ -160,13 +325,17 @@ static int erofs_read_superblock(struct super_block *sb)
 		ret = -EFSCORRUPTED;
 		goto out;
 	}
-	ret = z_erofs_load_lz4_config(sb, dsb);
+	if (erofs_sb_has_compr_cfgs(sbi))
+		ret = erofs_load_compr_cfgs(sb, dsb);
+	else
+		ret = z_erofs_load_lz4_config(sb, dsb, NULL, 0);
+
 	if (ret)
 		goto out;
 
 	ret = 0;
 out:
-	kunmap_atomic(data);
+	kunmap(data);
 	put_page(page);
 	return ret;
 }

@@ -160,6 +160,10 @@ static int erofs_read_superblock(struct super_block *sb)
 		ret = -EFSCORRUPTED;
 		goto out;
 	}
+	ret = z_erofs_load_lz4_config(sb, dsb);
+	if (ret)
+		goto out;
+
 	ret = 0;
 out:
 	kunmap_atomic(data);

@@ -2,6 +2,13 @@ name: Build TouchDirt Kernel, Vanilla, Enforcing
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "tdk ver"
+        required: true
+        type: string
+        default: "v1.0.3"
+
   workflow_call:
     inputs:
       version:

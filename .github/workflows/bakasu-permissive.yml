@@ -1,5 +1,23 @@
 name: Build TouchDirt Kernel, BakaSU, Permissive
 on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "tdk ver"
+        required: true
+        type: string
+        default: "v1.0.3"
+      bakasu_sha:
+        description: "Exact BakaSU commit to build (leave empty for latest main)"
+        required: false
+        type: string
+        default: ""
+      nomount_sha:
+        description: "Exact NoMount commit to integrate (leave empty for latest master)"
+        required: false
+        type: string
+        default: ""
+
   workflow_call:
     inputs:
       version:

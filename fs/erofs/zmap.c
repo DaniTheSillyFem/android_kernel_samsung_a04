@@ -454,17 +454,29 @@ static int z_erofs_get_extent_compressedlen(struct z_erofs_maprecorder *m,
 
 	lcn = m->lcn + 1;
 	if (!m->compressedlcs) {
-		if (lcn == initial_lcn)
-			return -EFSCORRUPTED;
-
 		err = vle_load_cluster_from_disk(m, lcn);
 		if (err)
 			return err;
 
-		if (m->type != Z_EROFS_VLE_CLUSTER_TYPE_NONHEAD ||
-		    m->delta[0] != 1 || !m->compressedlcs) {
+		DBG_BUGON(lcn == initial_lcn &&
+			  m->type == Z_EROFS_VLE_CLUSTER_TYPE_NONHEAD);
+
+		switch (m->type) {
+		case Z_EROFS_VLE_CLUSTER_TYPE_PLAIN:
+		case Z_EROFS_VLE_CLUSTER_TYPE_HEAD:
+			m->compressedlcs = 1;
+			break;
+		case Z_EROFS_VLE_CLUSTER_TYPE_NONHEAD:
+			if (m->delta[0] != 1 || !m->compressedlcs) {
+				erofs_err(m->inode->i_sb,
+					  "invalid compressed cluster length @ nid %llu",
+					  vi->nid);
+				return -EFSCORRUPTED;
+			}
+			break;
+		default:
 			erofs_err(m->inode->i_sb,
-				  "invalid compressed cluster length @ nid %llu",
+				  "invalid compressed cluster type @ nid %llu",
 				  vi->nid);
 			return -EFSCORRUPTED;
 		}

@@ -5820,11 +5820,21 @@ static int tc_cls_act_prologue(struct bpf_insn *insn_buf, bool direct_write,
 	return bpf_unclone_prologue(insn_buf, direct_write, prog, TC_ACT_SHOT);
 }
 
+/* Android 5.4 TC ABI. Keep the vendor 4.19 __sk_buff layout intact.
+ * Offset 164 is the upper half of the old sk slot, not a valid
+ * standalone pointer read. Preserve the full legacy read at 160.
+ */
+#define ANDROID_TC_GSO_SEGS_OFF 164
+#define ANDROID_TC_GSO_SIZE_OFF 176
+
 static bool tc_cls_act_is_valid_access(int off, int size,
 				       enum bpf_access_type type,
 				       const struct bpf_prog *prog,
 				       struct bpf_insn_access_aux *info)
 {
+	if (off == ANDROID_TC_GSO_SEGS_OFF || off == ANDROID_TC_GSO_SIZE_OFF)
+		return type == BPF_READ && size == sizeof(__u32);
+
 	if (type == BPF_WRITE) {
 		switch (off) {
 		case bpf_ctx_range(struct __sk_buff, mark):
@@ -6576,6 +6586,31 @@ static u32 tc_cls_act_convert_ctx_access(enum bpf_access_type type,
 	struct bpf_insn *insn = insn_buf;
 
 	switch (si->off) {
+	case ANDROID_TC_GSO_SEGS_OFF:
+	case ANDROID_TC_GSO_SIZE_OFF:
+		/* Resolve skb_shinfo(skb) as in Android common 5.4. */
+#ifdef NET_SKBUFF_DATA_USES_OFFSET
+		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+				      BPF_REG_AX, si->src_reg,
+				      offsetof(struct sk_buff, end));
+		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, head),
+				      si->dst_reg, si->src_reg,
+				      offsetof(struct sk_buff, head));
+		*insn++ = BPF_ALU64_REG(BPF_ADD, si->dst_reg, BPF_REG_AX);
+#else
+		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, end),
+				      si->dst_reg, si->src_reg,
+				      offsetof(struct sk_buff, end));
+#endif
+		if (si->off == ANDROID_TC_GSO_SEGS_OFF)
+			*insn++ = BPF_LDX_MEM(BPF_H, si->dst_reg, si->dst_reg,
+				bpf_target_off(struct skb_shared_info, gso_segs,
+					       2, target_size));
+		else
+			*insn++ = BPF_LDX_MEM(BPF_H, si->dst_reg, si->dst_reg,
+				bpf_target_off(struct skb_shared_info, gso_size,
+					       2, target_size));
+		break;
 	case offsetof(struct __sk_buff, ifindex):
 		*insn++ = BPF_LDX_MEM(BPF_FIELD_SIZEOF(struct sk_buff, dev),
 				      si->dst_reg, si->src_reg,

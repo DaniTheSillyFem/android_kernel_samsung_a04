@@ -225,6 +225,10 @@ void bpf_verifier_vlog(struct bpf_verifier_log *log, const char *fmt,
 
 	n = vscnprintf(log->kbuf, BPF_VERIFIER_TMP_LOG_SIZE, fmt, args);
 
+	if (!strncmp(current->comm, "netbpfload", 10) ||
+	    !strncmp(current->comm, "bpfloader", 9))
+	    pr_err("BPF_DEBUG: %s\n", log->kbuf);
+
 	WARN_ONCE(n >= BPF_VERIFIER_TMP_LOG_SIZE - 1,
 		  "verifier log line truncated - local buffer too short\n");
 

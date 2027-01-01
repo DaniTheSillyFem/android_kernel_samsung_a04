@@ -512,6 +512,15 @@ static int map_create(union bpf_attr *attr)
 	int f_flags;
 	int err;
 
+	if (!strncmp(current->comm, "netbpfload", 10) ||
+		!strncmp(current->comm, "bpfloader", 9)) {
+		pr_err("BPF_MAP_DEBUG: name=%.*s type=%u key=%u value=%u max=%u flags=0x%x\n",
+		       BPF_OBJ_NAME_LEN, attr->map_name,
+		       attr->map_type, attr->key_size,
+		       attr->value_size, attr->max_entries,
+		       attr->map_flags);
+	    }
+
 	err = CHECK_ATTR(BPF_MAP_CREATE);
 	if (err)
 		return -EINVAL;

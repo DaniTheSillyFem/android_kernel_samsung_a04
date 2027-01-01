@@ -1954,6 +1954,8 @@ static int check_mem_access(struct bpf_verifier_env *env, int insn_idx, u32 regn
 			return -EACCES;
 		}
 
+		if (t == BPF_WRITE && (reg->map_ptr->map_flags & BPF_F_RDONLY_PROG))
+			return -EACCES;
 		err = check_map_access(env, regno, off, size, false);
 		if (!err && t == BPF_READ && value_regno >= 0)
 			mark_reg_unknown(env, regs, value_regno);
@@ -2261,6 +2263,8 @@ static int check_helper_mem_access(struct bpf_verifier_env *env, int regno,
 	case PTR_TO_FLOW_KEYS:
 		return check_flow_keys_access(env, reg->off, access_size);
 	case PTR_TO_MAP_VALUE:
+		if (meta && meta->raw_mode && (reg->map_ptr->map_flags & BPF_F_RDONLY_PROG))
+			return -EACCES;
 		return check_map_access(env, regno, reg->off, access_size,
 					zero_size_allowed);
 	default: /* scalar_value|ptr_to_stack or invalid ptr */
@@ -2574,6 +2578,10 @@ static int check_func_arg(struct bpf_verifier_env *env, u32 regno,
 					      zero_size_allowed, meta);
 	} else if (arg_type_is_int_ptr(arg_type)) {
 		int size = int_ptr_type_to_size(arg_type);
+
+		if (reg->type == PTR_TO_MAP_VALUE &&
+		    (reg->map_ptr->map_flags & BPF_F_RDONLY_PROG))
+			return -EACCES;
 		err = check_helper_mem_access(env, regno, size, false, meta);
 		if (err)
 			return err;
@@ -3012,6 +3020,11 @@ record_func_map(struct bpf_verifier_env *env, struct bpf_call_arg_meta *meta,
 		verbose(env, "kernel subsystem misconfigured verifier\n");
 		return -EINVAL;
 	}
+
+	if ((meta->map_ptr->map_flags & BPF_F_RDONLY_PROG) &&
+	    (func_id == BPF_FUNC_map_update_elem ||
+	     func_id == BPF_FUNC_map_delete_elem))
+		return -EACCES;
 
 	if (!BPF_MAP_PTR(aux->map_state))
 		bpf_map_ptr_store(aux, meta->map_ptr,

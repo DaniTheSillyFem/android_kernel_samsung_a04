@@ -62,7 +62,8 @@ int array_map_alloc_check(union bpf_attr *attr)
 	/* check sanity of attributes */
 	if (attr->max_entries == 0 || attr->key_size != 4 ||
 	    attr->value_size == 0 ||
-	    attr->map_flags & ~ARRAY_CREATE_FLAG_MASK ||
+	    attr->map_flags & ~(ARRAY_CREATE_FLAG_MASK |
+		(attr->map_type == BPF_MAP_TYPE_ARRAY ? BPF_F_RDONLY_PROG : 0)) ||
 	    (percpu && numa_node != NUMA_NO_NODE))
 		return -EINVAL;
 

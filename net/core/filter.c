@@ -7360,10 +7360,72 @@ const struct bpf_prog_ops xdp_prog_ops = {
 	.test_run		= bpf_prog_test_run_xdp,
 };
 
+/*
+ * Android 5.4 __sk_buff compatibility for cgroup SKB programs.
+ *
+ * The vendor 4.19 tree uses an older context layout.
+ * Translate Android socket accesses to the native implementation
+ * and reuse TC GSO context conversion.
+ */
+#define ANDROID_CG_SKB_SK_OFF 168
+
+static bool android_cg_skb_is_valid_access(
+		int off, int size, enum bpf_access_type type,
+		const struct bpf_prog *prog,
+		struct bpf_insn_access_aux *info)
+{
+	switch (off) {
+	case ANDROID_TC_GSO_SEGS_OFF:
+	case ANDROID_TC_GSO_SIZE_OFF:
+		return type == BPF_READ && size == sizeof(__u32);
+
+	case ANDROID_CG_SKB_SK_OFF:
+		if (type != BPF_READ || size != sizeof(__u64))
+			return false;
+
+		return sk_filter_is_valid_access(
+			offsetof(struct __sk_buff, sk),
+			size, type, prog, info);
+
+	default:
+		return sk_filter_is_valid_access(
+			off, size, type, prog, info);
+	}
+}
+
+static u32 android_cg_skb_convert_ctx_access(
+		enum bpf_access_type type,
+		const struct bpf_insn *si,
+		struct bpf_insn *insn_buf,
+		struct bpf_prog *prog,
+		u32 *target_size)
+{
+	struct bpf_insn native_insn;
+
+	switch (si->off) {
+	case ANDROID_TC_GSO_SEGS_OFF:
+	case ANDROID_TC_GSO_SIZE_OFF:
+		return tc_cls_act_convert_ctx_access(
+			type, si, insn_buf, prog, target_size);
+
+	case ANDROID_CG_SKB_SK_OFF:
+		native_insn = *si;
+		native_insn.off = offsetof(struct __sk_buff, sk);
+
+		return bpf_convert_ctx_access(
+			type, &native_insn, insn_buf,
+			prog, target_size);
+
+	default:
+		return bpf_convert_ctx_access(
+			type, si, insn_buf, prog, target_size);
+	}
+}
+
 const struct bpf_verifier_ops cg_skb_verifier_ops = {
 	.get_func_proto		= cg_skb_func_proto,
-	.is_valid_access	= sk_filter_is_valid_access,
-	.convert_ctx_access	= bpf_convert_ctx_access,
+	.is_valid_access	= android_cg_skb_is_valid_access,
+	.convert_ctx_access	= android_cg_skb_convert_ctx_access,
 };
 
 const struct bpf_prog_ops cg_skb_prog_ops = {
